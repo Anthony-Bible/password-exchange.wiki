@@ -12,4 +12,5 @@ Below are the environment variables:
     PASSWORDEXCHANGE_DBUSER: Database User
     PASSWORDEXCHANGE_DBPORT: Database Port (3306)
     PORT: The port the webserver operates on, Default is 8080
+    GIN_MODE: release #Since we use gin-gonic web router, we can set this to determine logging. (default is debug)
 </pre>
