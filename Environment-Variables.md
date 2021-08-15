@@ -11,4 +11,5 @@ Below are the environment variables:
     PASSWORDEXCHANGE_DBPASS: Dataabase Password
     PASSWORDEXCHANGE_DBUSER: Database User
     PASSWORDEXCHANGE_DBPORT: Database Port (3306)
+    PORT: The port the webserver operates on, Default is 8080
 </pre>
