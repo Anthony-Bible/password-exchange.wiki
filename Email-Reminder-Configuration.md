@@ -16,16 +16,29 @@ When a message is created but remains unviewed, the reminder system can automati
 
 | Setting | Environment Variable | CLI Flag | Description | Default | Valid Range |
 |---------|---------------------|----------|-------------|---------|-------------|
-| `enabled` | `PASSWORDEXCHANGE_REMINDER_ENABLED` | N/A | Enable/disable reminder system | `true` | `true`/`false` |
-| `checkafterhours` | `PASSWORDEXCHANGE_REMINDER_CHECKAFTERHOURS` | `--older-than-hours` | Hours to wait before first reminder | `24` | `1-8760` (1 hour to 1 year) |
-| `maxreminders` | `PASSWORDEXCHANGE_REMINDER_MAXREMINDERS` | `--max-reminders` | Maximum reminders per message | `3` | `1-10` |
-| `reminderinterval` | `PASSWORDEXCHANGE_REMINDER_REMINDERINTERVAL` | N/A | Hours between subsequent reminders | `24` | `1-720` (1 hour to 30 days) |
+| `enabled` | `PASSWORDEXCHANGE_REMINDER_ENABLED` | N/A | Enable/disable reminder system | **`true`** | `true`/`false` |
+| `checkafterhours` | `PASSWORDEXCHANGE_REMINDER_CHECKAFTERHOURS` | `--older-than-hours` | Hours to wait before first reminder | **`24`** | `1-8760` (1 hour to 1 year) |
+| `maxreminders` | `PASSWORDEXCHANGE_REMINDER_MAXREMINDERS` | `--max-reminders` | Maximum reminders per message | **`3`** | `1-10` |
+| `reminderinterval` | `PASSWORDEXCHANGE_REMINDER_REMINDERINTERVAL` | N/A | Hours between subsequent reminders | **`24`** | `1-720` (1 hour to 30 days) |
 
-### Validation Rules
+### Default Values & Validation
 
+**Default Value Behavior:**
+- All reminder settings have sensible defaults that will be applied automatically
+- If a setting is not provided or set to zero, the default value will be used
+- If a setting is outside the valid range, it will be reset to the default value
+- This ensures the reminder system always operates with valid configuration
+
+**Validation Rules:**
 - **checkafterhours**: Must be between 1 and 8760 hours (1 hour to 1 year)
 - **maxreminders**: Must be between 1 and 10 reminders per message
 - **reminderinterval**: Must be between 1 and 720 hours (1 hour to 30 days)
+
+**Default Values Applied When:**
+- Configuration value is missing or zero
+- Configuration value is outside valid range
+- Environment variable is not set
+- Configuration file doesn't specify the setting
 
 ## Configuration Methods
 
@@ -94,69 +107,196 @@ export PASSWORDEXCHANGE_REMINDER_REMINDERINTERVAL=12  # Every 12 hours
 
 ## Deployment
 
-### Kubernetes CronJob
+### Kubernetes CronJob Deployment
 
-Deploy as a scheduled job that runs every 6 hours:
+#### Step 1: Deploy the CronJob
+
+The reminder system is deployed as a Kubernetes CronJob that runs daily. Use the provided manifest in `k8s/reminder-cronjob.yaml`:
+
+```bash
+# Deploy the reminder CronJob
+kubectl apply -f k8s/reminder-cronjob.yaml
+
+# Verify deployment
+kubectl get cronjobs
+kubectl describe cronjob password-exchange-reminder
+```
+
+#### Step 2: Full CronJob Manifest
 
 ```yaml
 apiVersion: batch/v1
 kind: CronJob
 metadata:
-  name: reminder-cronjob
+  name: password-exchange-reminder
   namespace: default
+  labels:
+    app: password-exchange
+    component: reminder
 spec:
-  schedule: "0 */6 * * *"  # Every 6 hours
-  successfulJobsHistoryLimit: 3
-  failedJobsHistoryLimit: 1
+  # Run daily at 9:00 AM UTC
+  schedule: "0 9 * * *"
+  # Alternatively, run every 24 hours from first execution: "@every 24h"
+  concurrencyPolicy: Forbid  # Don't allow overlapping jobs
+  failedJobsHistoryLimit: 3
+  successfulJobsHistoryLimit: 1
+  startingDeadlineSeconds: 300  # Job must start within 5 minutes of scheduled time
   jobTemplate:
     spec:
+      # Clean up completed jobs after 6 hours
+      ttlSecondsAfterFinished: 21600
       template:
         metadata:
           labels:
-            app: password-exchange-reminder
+            app: password-exchange
+            component: reminder
         spec:
+          restartPolicy: OnFailure
           containers:
           - name: reminder
-            image: passwordexchange:latest
-            command: ["./app", "reminder", "--config=/config/config.yaml"]
+            image: ${REGISTRY_URL}/${IMAGE_NAME}:${IMAGE_TAG}
+            imagePullPolicy: Always
+            command: ["/app/app"]
+            args: ["reminder", "--config=/config/config.yaml"]
             env:
+            # Database configuration (from secrets)
+            - name: PASSWORDEXCHANGE_DBHOST
+              valueFrom:
+                secretKeyRef:
+                  name: password-exchange-secrets
+                  key: db-host
+            - name: PASSWORDEXCHANGE_DBUSER
+              valueFrom:
+                secretKeyRef:
+                  name: password-exchange-secrets
+                  key: db-user
+            - name: PASSWORDEXCHANGE_DBPASS
+              valueFrom:
+                secretKeyRef:
+                  name: password-exchange-secrets
+                  key: db-password
+            - name: PASSWORDEXCHANGE_DBNAME
+              valueFrom:
+                secretKeyRef:
+                  name: password-exchange-secrets
+                  key: db-name
+            # Reminder configuration
             - name: PASSWORDEXCHANGE_REMINDER_ENABLED
               value: "true"
             - name: PASSWORDEXCHANGE_REMINDER_CHECKAFTERHOURS
               value: "24"
             - name: PASSWORDEXCHANGE_REMINDER_MAXREMINDERS
               value: "3"
-            - name: PASSWORDEXCHANGE_REMINDER_REMINDERINTERVAL
+            - name: PASSWORDEXCHANGE_REMINDER_INTERVAL
               value: "24"
+            # Logging
+            - name: PASSWORDEXCHANGE_LOGLEVEL
+              value: "info"
             volumeMounts:
             - name: config
               mountPath: /config
               readOnly: true
             resources:
-              limits:
-                memory: "128Mi"
-                cpu: "100m"
               requests:
                 memory: "64Mi"
                 cpu: "50m"
+              limits:
+                memory: "128Mi"
+                cpu: "100m"
           volumes:
           - name: config
             configMap:
               name: password-exchange-config
-          restartPolicy: OnFailure
+          # Use a service account with appropriate permissions
+          serviceAccountName: password-exchange
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: password-exchange-config
+  namespace: default
+  labels:
+    app: password-exchange
+data:
+  config.yaml: |
+    # Minimal config for reminder service
+    loglevel: info
+    reminder:
+      enabled: true
+      checkafterhours: 24
+      maxreminders: 3
+      reminderinterval: 24
 ```
 
-### Alternative Schedules
+#### Step 3: Verify Deployment
+
+```bash
+# Check CronJob status
+kubectl get cronjob password-exchange-reminder
+
+# View recent jobs
+kubectl get jobs -l app=password-exchange,component=reminder
+
+# Check job logs
+kubectl logs -l app=password-exchange,component=reminder
+
+# Monitor next scheduled run
+kubectl describe cronjob password-exchange-reminder | grep "Last Schedule"
+```
+
+### Production Deployment Steps
+
+#### Prerequisites
+1. **Kubernetes cluster** with kubectl access
+2. **Docker registry** access for container images
+3. **Database secrets** configured in Kubernetes
+4. **Email service** running and accessible
+5. **RabbitMQ** message queue deployed
+
+#### Complete Deployment Process
+
+```bash
+# 1. Build and push container images
+./test-build.sh  # Builds app and generates manifests
+
+# 2. Update image variables in reminder-cronjob.yaml
+export REGISTRY_URL="your-registry.com"
+export IMAGE_NAME="password-exchange"
+export IMAGE_TAG="latest"
+
+# 3. Deploy database secrets (if not already deployed)
+kubectl apply -f kubernetes/secrets.encrypted.yaml
+
+# 4. Deploy the reminder CronJob
+kubectl apply -f k8s/reminder-cronjob.yaml
+
+# 5. Verify all components
+kubectl get cronjobs,configmaps,secrets | grep password-exchange
+
+# 6. Test manual execution (optional)
+kubectl create job reminder-test --from=cronjob/password-exchange-reminder
+kubectl logs -f job/reminder-test
+```
+
+#### Alternative Schedule Options
+
+Customize the CronJob schedule in `k8s/reminder-cronjob.yaml`:
 
 ```yaml
 # Run every hour (for high-frequency reminders)
 schedule: "0 * * * *"
 
-# Run daily at 9 AM UTC
+# Run daily at 9 AM UTC (default)
 schedule: "0 9 * * *"
 
 # Run every 4 hours during business hours (9 AM to 5 PM UTC)
 schedule: "0 9,13,17 * * *"
+
+# Run every 6 hours
+schedule: "0 */6 * * *"
+
+# Run twice daily (9 AM and 9 PM UTC)
+schedule: "0 9,21 * * *"
 ```
 
 ## How It Works
@@ -277,11 +417,33 @@ PASSWORDEXCHANGE_LOG_LEVEL=debug ./app reminder --config=config.yaml
 
 ### Deployment Guidelines
 
-- Run CronJob every 4-6 hours (balances timeliness with resource usage)
-- Set appropriate resource limits to prevent resource exhaustion
-- Monitor job success/failure rates
-- Use separate namespace for batch jobs if desired
-- Implement alerts for repeated job failures
+#### Resource Management
+- **Memory**: 64Mi request, 128Mi limit (handles typical workloads)
+- **CPU**: 50m request, 100m limit (sufficient for batch processing)
+- **Job History**: Keep 1 successful, 3 failed jobs for debugging
+- **Cleanup**: Jobs auto-delete after 6 hours (`ttlSecondsAfterFinished`)
+
+#### Scheduling Best Practices
+- **Production**: Daily at consistent time (9 AM UTC recommended)
+- **Development**: Every 6 hours for testing (`0 */6 * * *`)
+- **High-priority**: Every 4 hours during business hours
+- **Concurrency**: `Forbid` prevents overlapping executions
+
+#### Monitoring and Alerts
+```bash
+# Set up monitoring for:
+kubectl get cronjob password-exchange-reminder -o jsonpath='{.status.lastScheduleTime}'
+kubectl get jobs -l component=reminder --sort-by=.metadata.creationTimestamp
+
+# Alert on job failures:
+kubectl get jobs -l component=reminder -o jsonpath='{.items[*].status.failed}'
+```
+
+#### Troubleshooting Deployment Issues
+- **ImagePullBackOff**: Verify registry access and image tags
+- **ConfigMap missing**: Ensure `password-exchange-config` exists
+- **Secret errors**: Check `password-exchange-secrets` deployment
+- **Permission denied**: Verify `password-exchange` service account
 
 ### Email Considerations
 
